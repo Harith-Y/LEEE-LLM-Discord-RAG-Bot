@@ -6,6 +6,7 @@ import time
 from typing import Optional
 import logging
 
+from openai import BadRequestError
 from llama_index.core.settings import Settings
 from llama_index.core.prompts import PromptTemplate
 
@@ -183,6 +184,14 @@ class QueryService:
         for attempt in range(Config.MAX_RETRIES):
             try:
                 return await self._run_query(index, input_text)
+            except BadRequestError as exc:
+                # Avoid logging raw request/response bodies, which may echo user data.
+                logger.error(
+                    "Retrieval HTTP 400, skipping retries (model=%s, code=%r, "
+                    "param=%r, request_id=%r)",
+                    Config.EMBEDDING_MODEL, exc.code, exc.param, exc.request_id,
+                )
+                raise
             except Exception as e:
                 last_exception = e
                 error_msg = f"Query execution attempt {attempt + 1}/{Config.MAX_RETRIES} failed: {e}"

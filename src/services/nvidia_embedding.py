@@ -1,17 +1,6 @@
-"""
-NVIDIA NeMo Retriever VL embedding adapter.
+"""Nemotron 3.5 text embeddings for queries and indexed passages.
 
-Background: nvidia/nv-embedqa-e5-v5 was retired by NVIDIA on 2026-08-25, and its
-successor nvidia/llama-3.2-nv-embedqa-1b-v2 is also EOL. nvidia/llama-nemotron-embed-vl-1b-v2
-is the hosted model that still answers on integrate.api.nvidia.com, but its endpoint
-requires a ``modality`` array the same length as the input batch - something the stock
-``NVIDIAEmbedding`` wrapper never sends, so requests through it hang.
-
-This subclass overrides the six embedding entrypoints to send:
-  * ``modality``   - ["text", ...] matching the batch length (required by the VL endpoint)
-  * ``input_type`` - "query" for query embeddings, "passage" for documents
-  * ``dimensions`` - Matryoshka output size, kept at 1024 to match the Pinecone index
-  * ``truncate``   - inherited from Config.EMBEDDING_TRUNCATE
+Request the same Matryoshka dimensions for both to match the Pinecone index.
 """
 import logging
 import math
@@ -26,7 +15,7 @@ logger = logging.getLogger(__name__)
 # Safety-rejected passages are split no further than this.
 _MIN_SPLIT_CHARS = 100
 
-# The VL NeMo Retriever model is not in the wrapper's built-in model table, so
+# The Nemotron model is not in the wrapper's built-in model table, so
 # NVIDIAEmbedding._validate_model() emits a spurious "Unable to determine validity"
 # warning at startup. Register it (idempotently) to silence that and to expose it
 # via the .available_models property. Uses integrate.api.nvidia.com (endpoint=None).
@@ -37,15 +26,15 @@ _nv_utils.EMBEDDING_MODEL_TABLE.setdefault(
 
 
 class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
-    """``NVIDIAEmbedding`` variant for the NeMo Retriever VL models (text modality only)."""
+    """``NVIDIAEmbedding`` variant for the Nemotron model (text modality only)."""
 
     @classmethod
     def class_name(cls) -> str:
         return "NVIDIANemoRetrieverEmbedding"
 
-    def _extra_body(self, batch_size: int, input_type: str) -> dict:
+    def _extra_body(self, input_type: str) -> dict:
         body = {
-            "modality": ["text"] * batch_size,
+            "modality": "text",
             "input_type": input_type,
             "truncate": self.truncate,
         }
@@ -59,7 +48,8 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
             self._client.embeddings.create(
                 input=[query],
                 model=self.model,
-                extra_body=self._extra_body(1, "query"),
+                encoding_format="float",
+                extra_body=self._extra_body("query"),
             )
             .data[0]
             .embedding
@@ -70,7 +60,8 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
             self._client.embeddings.create(
                 input=[text],
                 model=self.model,
-                extra_body=self._extra_body(1, "passage"),
+                encoding_format="float",
+                extra_body=self._extra_body("passage"),
             )
             .data[0]
             .embedding
@@ -82,7 +73,8 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
             data = self._client.embeddings.create(
                 input=texts,
                 model=self.model,
-                extra_body=self._extra_body(len(texts), "passage"),
+                encoding_format="float",
+                extra_body=self._extra_body("passage"),
             ).data
         except UnprocessableEntityError as e:
             if "content safety" not in str(e):
@@ -131,7 +123,8 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
         resp = await self._aclient.embeddings.create(
             input=[query],
             model=self.model,
-            extra_body=self._extra_body(1, "query"),
+            encoding_format="float",
+            extra_body=self._extra_body("query"),
         )
         return resp.data[0].embedding
 
@@ -139,7 +132,8 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
         resp = await self._aclient.embeddings.create(
             input=[text],
             model=self.model,
-            extra_body=self._extra_body(1, "passage"),
+            encoding_format="float",
+            extra_body=self._extra_body("passage"),
         )
         return resp.data[0].embedding
 
@@ -148,6 +142,7 @@ class NVIDIANemoRetrieverEmbedding(NVIDIAEmbedding):
         resp = await self._aclient.embeddings.create(
             input=texts,
             model=self.model,
-            extra_body=self._extra_body(len(texts), "passage"),
+            encoding_format="float",
+            extra_body=self._extra_body("passage"),
         )
         return [d.embedding for d in resp.data]

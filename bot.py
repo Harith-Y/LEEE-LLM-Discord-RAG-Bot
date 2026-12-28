@@ -220,6 +220,10 @@ async def get_response(ctx: SlashContext, input_text: str):
     user_id = str(ctx.author.id)
     logger.info(f"Query from user {user_id} ({ctx.author}): {input_text[:100]}")
     
+    if input_text.strip().casefold() in {"help", "/help"}:
+        await _send_help(ctx)
+        return
+
     # Defer response since processing might take time
     await ctx.defer()
     
@@ -507,6 +511,10 @@ async def show_help(ctx: SlashContext):
     """
     Show help information
     """
+    await _send_help(ctx)
+
+
+async def _send_help(ctx: SlashContext):
     platform = "Render ☁️" if os.getenv('RENDER') else "Local 💻"
     help_message = f"""
     📖 **LEEE Bot Help** ({platform})
