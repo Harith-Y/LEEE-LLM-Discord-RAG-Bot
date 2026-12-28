@@ -223,10 +223,11 @@ class QueryService:
                 body = response.text if response is not None else ""
                 logger.warning(
                     "Embedding failed (%s, model=%s, request_id=%r, degraded=%s, "
-                    "response_chars=%d, code=%r, param=%r). Using BM25.",
+                    "response_chars=%d, code=%r, param=%r, body=%r). Using BM25.",
                     type(exc).__name__, Config.EMBEDDING_MODEL,
                     getattr(exc, "request_id", None), "degraded" in body.casefold(),
-                    len(body), exc.code, exc.param,
+                    len(body), getattr(exc, "code", None), getattr(exc, "param", None),
+                    body[:300],
                 )
                 try:
                     nodes = await self._keywords.search(

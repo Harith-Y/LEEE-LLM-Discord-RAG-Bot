@@ -7,6 +7,7 @@ import logging
 from math import log1p
 import re
 import time
+from urllib.parse import quote
 
 from llama_index.core.schema import TextNode
 
@@ -18,13 +19,34 @@ def _terms(text):
     return [t for t in re.findall(r"\w+", text.casefold()) if t not in _STOP]
 
 
+# Pinecone fetch sends ids as GET query params; keep the URL well under server limits.
+_MAX_ID_QUERY_CHARS = 2000
+
+
+def _id_batches(ids):
+    batch, size = [], 0
+    for vid in ids:
+        cost = len(quote(str(vid), safe="")) + 5  # "&ids="
+        if batch and size + cost > _MAX_ID_QUERY_CHARS:
+            yield batch
+            batch, size = [], 0
+        batch.append(vid)
+        size += cost
+    if batch:
+        yield batch
+
+
+def _fetch_vectors(index, ids, namespace):
+    for group in _id_batches(ids):
+        yield from index.fetch(ids=group, namespace=namespace).vectors.values()
+
+
 def _load(index, namespace):
     rows = []
     for ids in index.list(namespace=namespace, limit=100):
         if not ids:
             continue
-        batch = index.fetch(ids=ids, namespace=namespace)
-        for vector in batch.vectors.values():
+        for vector in _fetch_vectors(index, ids, namespace):
             meta = vector.metadata or {}
             text = meta.get("text")
             if not text and meta.get("_node_content"):
