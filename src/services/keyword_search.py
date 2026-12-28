@@ -1,6 +1,7 @@
 """Read-only BM25 retrieval over the bot's existing Pinecone text chunks."""
 import asyncio
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from heapq import nlargest
 import json
 import logging
@@ -20,7 +21,8 @@ def _terms(text):
 
 
 # Pinecone fetch sends ids as GET query params; keep the URL well under server limits.
-_MAX_ID_QUERY_CHARS = 2000
+_MAX_ID_QUERY_CHARS = 4000
+_FETCH_WORKERS = 8
 
 
 def _id_batches(ids):
@@ -36,29 +38,36 @@ def _id_batches(ids):
         yield batch
 
 
-def _fetch_vectors(index, ids, namespace):
-    for group in _id_batches(ids):
-        yield from index.fetch(ids=group, namespace=namespace).vectors.values()
+def _fetch_vectors(index, namespace):
+    groups = [
+        group
+        for ids in index.list(namespace=namespace, limit=100) if ids
+        for group in _id_batches(ids)
+    ]
+    requested = sum(map(len, groups))
+    with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+        batches = list(pool.map(lambda g: index.fetch(ids=g, namespace=namespace), groups))
+    vectors = [v for batch in batches for v in batch.vectors.values()]
+    if len(vectors) < requested:
+        logger.warning("Pinecone fetch returned %d of %d listed vectors", len(vectors), requested)
+    return vectors
 
 
 def _load(index, namespace):
     rows = []
-    for ids in index.list(namespace=namespace, limit=100):
-        if not ids:
-            continue
-        for vector in _fetch_vectors(index, ids, namespace):
-            meta = vector.metadata or {}
-            text = meta.get("text")
-            if not text and meta.get("_node_content"):
-                try:
-                    text = json.loads(meta["_node_content"]).get("text")
-                except (ValueError, TypeError, AttributeError):
-                    continue
-            if isinstance(text, str) and text.strip():
-                node = TextNode(text=text, metadata={"file_name": meta.get("file_name", "Unknown")})
-                terms = _terms(text)
-                if terms:
-                    rows.append((node, Counter(terms), len(terms)))
+    for vector in _fetch_vectors(index, namespace):
+        meta = vector.metadata or {}
+        text = meta.get("text")
+        if not text and meta.get("_node_content"):
+            try:
+                text = json.loads(meta["_node_content"]).get("text")
+            except (ValueError, TypeError, AttributeError):
+                continue
+        if isinstance(text, str) and text.strip():
+            node = TextNode(text=text, metadata={"file_name": meta.get("file_name", "Unknown")})
+            terms = _terms(text)
+            if terms:
+                rows.append((node, Counter(terms), len(terms)))
     if not rows:
         raise RuntimeError("No searchable Pinecone text in the bot namespace")
     logger.info("Loaded %d chunks for keyword search", len(rows))
