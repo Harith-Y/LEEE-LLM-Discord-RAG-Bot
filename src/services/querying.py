@@ -6,12 +6,13 @@ import time
 from typing import Optional
 import logging
 
-from openai import BadRequestError
+from openai import APIConnectionError, BadRequestError, InternalServerError
 from llama_index.core.settings import Settings
 from llama_index.core.prompts import PromptTemplate
 
 from src.config import Config
 from src.services.embedding import get_embedding_service
+from src.services.keyword_search import KeywordSearch
 from src.utils.cache import get_cache_manager
 from src.utils.validators import create_query_validator
 from src.utils.metrics import metrics, MetricsContext
@@ -58,6 +59,7 @@ class QueryService:
     def __init__(self):
         """Initialize query service"""
         self.embedding_service = get_embedding_service()
+        self._keywords = KeywordSearch()
         self.cache_manager = get_cache_manager(
             response_cache_size=Config.MAX_CACHE_SIZE,
             cache_ttl=Config.CACHE_TTL_SECONDS
@@ -184,13 +186,7 @@ class QueryService:
         for attempt in range(Config.MAX_RETRIES):
             try:
                 return await self._run_query(index, input_text)
-            except BadRequestError as exc:
-                # Avoid logging raw request/response bodies, which may echo user data.
-                logger.error(
-                    "Retrieval HTTP 400, skipping retries (model=%s, code=%r, "
-                    "param=%r, request_id=%r)",
-                    Config.EMBEDDING_MODEL, exc.code, exc.param, exc.request_id,
-                )
+            except BadRequestError:
                 raise
             except Exception as e:
                 last_exception = e
@@ -219,7 +215,27 @@ class QueryService:
         with MetricsContext("retrieval"):
             # Get retriever and retrieve relevant chunks
             retriever = index.as_retriever(similarity_top_k=Config.SIMILARITY_TOP_K)
-            nodes = await retriever.aretrieve(input_text)
+            try:
+                nodes = await retriever.aretrieve(input_text)
+            except (BadRequestError, APIConnectionError, InternalServerError) as exc:
+                # NVIDIA can return a problem+json detail without an SDK error code.
+                response = getattr(exc, "response", None)
+                body = response.text if response is not None else ""
+                logger.warning(
+                    "Embedding failed (%s, model=%s, request_id=%r, degraded=%s, "
+                    "response_chars=%d, code=%r, param=%r). Using BM25.",
+                    type(exc).__name__, Config.EMBEDDING_MODEL,
+                    getattr(exc, "request_id", None), "degraded" in body.casefold(),
+                    len(body), exc.code, exc.param,
+                )
+                try:
+                    nodes = await self._keywords.search(
+                        self.embedding_service.pinecone_index, Config.PINECONE_NAMESPACE,
+                        input_text, Config.SIMILARITY_TOP_K, Config.CACHE_TTL_SECONDS,
+                    )
+                except Exception:
+                    logger.exception("Keyword retrieval failed")
+                    raise exc
         
         # Extract all retrieved text with source info
         retrieved_chunks = []
